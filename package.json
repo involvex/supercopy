@@ -1,6 +1,6 @@
 {
   "name": "@involvex/supercopy",
-  "version": "0.0.12",
+  "version": "0.0.13",
   "description": "A high-performance Windows file copy, unpack, and permanent remove CLI with multi-threading, filters, dry-run, verify, and archive support.",
   "author": {
     "name": "Involvex"
