@@ -10,16 +10,17 @@ This file provides comprehensive instructions for AI agents working on the Super
 
 - A CLI-first copy/unpack tool (primary use case), with an optional GUI
 - Multi-threaded file copying with filters, dry-run, conflict policy, retries
+- Permanent remove via `superremove` / `sprm` (skips Recycle Bin)
 - Archive unpack/list for `.zip`, `.7z`, `.rar`, and tar variants
 - Dual progress bars and optional SHA-256 verification
-- Bun/npm shim launching `dist/SuperCopy.exe`
+- Bun/npm shims launching `dist/SuperCopy.exe` (copy) or `--remove` (delete)
 
 ### Tech Stack
 
 | Component       | Technology                                          |
 | --------------- | --------------------------------------------------- |
 | GUI Framework   | Python (`customtkinter`, `tkinter`) — lazy-imported |
-| CLI Wrapper     | Bun/Node (`bin/supercopy.js`)                       |
+| CLI Wrapper     | Bun/Node (`bin/supercopy.js`, `bin/superremove.js`) |
 | Build Tool      | PyInstaller                                         |
 | Archive Support | `py7zr`, `zipfile`, `tarfile`, 7-Zip (RAR)          |
 | Package Manager | npm / Bun, pip (Python)                             |
@@ -38,6 +39,7 @@ python supercopy.py C:\src D:\dst --quiet
 bun run build
 bun link
 supercopy C:\src D:\dst --verify
+sprm C:\scratch\old --dry-run
 
 # Tests
 python -m pytest tests -q
@@ -68,16 +70,18 @@ npm run release
 
 ```
 supercopy/
-├── supercopy.py          # CLI + engines (+ lazy GUI)
-├── bin/supercopy.js      # Bun/Node shim → dist/SuperCopy.exe
-├── tests/test_cli.py     # CLI unit tests
+├── supercopy.py             # CLI + engines (+ lazy GUI)
+├── bin/supercopy.js         # Bun/Node shim → dist/SuperCopy.exe
+├── bin/superremove.js       # Bun/Node shim → dist/SuperCopy.exe --remove
+├── tests/test_cli.py        # Copy/unpack CLI tests
+├── tests/test_remove.py     # SuperRemove tests
 ├── package.json
 ├── requirements.txt
-├── build.bat             # --nopause / --cli supported
-├── .npmignore            # ensures dist/SuperCopy.exe is published
+├── build.bat                # --nopause / --cli supported
+├── .npmignore               # ensures dist/SuperCopy.exe is published
 ├── installer.nsi
 ├── README.md
-└── dist/SuperCopy.exe    # built artifact
+└── dist/SuperCopy.exe       # built artifact
 ```
 
 ---
@@ -128,7 +132,7 @@ supercopy/
 
 ### CLI Behavior
 
-The application supports two modes:
+The application supports these modes:
 
 1. **GUI Mode** (default): Launch without arguments
 
@@ -136,26 +140,34 @@ The application supports two modes:
    supercopy
    ```
 
-2. **CLI Mode**: Process arguments automatically
+2. **Copy / unpack CLI**: Process arguments automatically
 
    ```bash
    supercopy <source> <destination> [options]
    ```
 
+3. **Remove CLI**: Permanent delete (via shim or `--remove`)
+
+   ```bash
+   sprm <path> [path...] [options]
+   python supercopy.py --remove <path> --quiet
+   ```
+
 ### CLI Options
 
-| Option                        | Description                     |
-| ----------------------------- | ------------------------------- |
-| `-w, --workers`               | Concurrent copy threads         |
-| `-b, --buffer`                | I/O buffer bytes (must be >= 1) |
-| `--verify`                    | SHA-256 verify after each copy  |
-| `--unpack` / `--list`         | Unpack or list archives         |
-| `--on-conflict`               | `overwrite` / `skip` / `update` |
-| `--dry-run` / `-q` / `--json` | Scripting helpers               |
-| `--exclude` / `--include`     | Glob filters                    |
-| `--retries` / `--retry-wait`  | Transient I/O retries           |
-| `--mirror` / `--move`         | Sync delete / move              |
-| `--password`                  | Encrypted archives              |
+| Option                        | Description                                           |
+| ----------------------------- | ----------------------------------------------------- |
+| `-w, --workers`               | Concurrent copy/delete threads                        |
+| `-b, --buffer`                | Verify/hash buffer (>= 1); ignored by OS copy         |
+| `--verify`                    | SHA-256 verify after each copy                        |
+| `--unpack` / `--list`         | Unpack or list archives                               |
+| `--on-conflict`               | `overwrite` / `skip` / `update`                       |
+| `--dry-run` / `-q` / `--json` | Scripting helpers                                     |
+| `--exclude` / `--include`     | Glob filters                                          |
+| `--retries` / `--retry-wait`  | Transient I/O retries                                 |
+| `--mirror` / `--move`         | Sync delete / move (same-volume rename when possible) |
+| `--password`                  | Encrypted archives                                    |
+| `--remove`                    | Internal: enter SuperRemove mode (shim prepends)      |
 
 Exit codes: `0` ok, `1` failure/errors, `2` bad args.
 
@@ -167,8 +179,14 @@ Exit codes: `0` ok, `1` failure/errors, `2` bad args.
 
 ### Data Integrity
 
-- `--verify` hashes source, copies, then verifies destination
+- `--verify` hashes while copying, then verifies the destination (two reads)
 - Checksum mismatch is recorded as a per-file error (non-zero exit)
+
+### SuperRemove
+
+- Permanent unlink only (never Recycle Bin)
+- Windows: `SetFileInformationByHandle` POSIX disposition + ignore-readonly; falls back to `os.remove`
+- Refuses filesystem roots (`C:\`, UNC share roots)
 
 ---
 
@@ -227,6 +245,7 @@ class CopyEngine:
 1. Missing `dist/SuperCopy.exe`: run `bun run build`
 2. `--buffer 0` rejected with exit `2`
 3. Copy with per-file errors exits `1`
+4. `sprm C:\` (or other drive root) exits `2`
 
 ---
 
@@ -235,6 +254,6 @@ class CopyEngine:
 When making changes:
 
 1. Run `python -m pytest tests -q`
-2. Test CLI copy, unpack, and `--json` / exit codes
+2. Test CLI copy, unpack, remove, and `--json` / exit codes
 3. Build with `bun run build` before publishing
 4. Update `package.json` version and `CHANGELOG.md`

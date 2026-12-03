@@ -1,7 +1,7 @@
 {
   "name": "@involvex/supercopy",
   "version": "0.0.12",
-  "description": "A high-performance Windows file copy and unpack CLI with multi-threading, filters, dry-run, verify, and archive support.",
+  "description": "A high-performance Windows file copy, unpack, and permanent remove CLI with multi-threading, filters, dry-run, verify, and archive support.",
   "author": {
     "name": "Involvex"
   },
@@ -20,7 +20,9 @@
   },
   "bin": {
     "supercopy": "bin/supercopy.js",
-    "scpy": "bin/supercopy.js"
+    "scpy": "bin/supercopy.js",
+    "superremove": "bin/superremove.js",
+    "sprm": "bin/superremove.js"
   },
   "scripts": {
     "start": "node bin/supercopy.js",
@@ -45,6 +47,7 @@
     "windows",
     "cli",
     "file-copy",
+    "file-delete",
     "batch-processing",
     "file-management",
     "bun"
