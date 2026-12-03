@@ -2,13 +2,14 @@
 
 ## Project Overview
 
-SuperCopy is a Windows CLI-first file utility for multi-threaded copying and archive unpacking, with an optional GUI.
+SuperCopy is a Windows CLI-first file utility for multi-threaded copying, archive unpacking, and permanent delete, with an optional GUI.
 
-- **Purpose:** Fast copy/unpack with scripting features (filters, dry-run, JSON, conflict policy).
+- **Purpose:** Fast copy/unpack/remove with scripting features (filters, dry-run, JSON, conflict policy).
 - **Core Technology:** Python 3.9+
 - **GUI Framework:** `customtkinter` (lazy-imported; optional).
-- **CLI Engine:** `argparse` + `tqdm`; Bun/Node shim in `bin/supercopy.js`.
-- **Copy Engine:** `ThreadPoolExecutor`, long paths, metadata preserve, retries, mirror/move.
+- **CLI Engine:** `argparse` + `tqdm`; Bun/Node shims in `bin/supercopy.js` and `bin/superremove.js`.
+- **Copy Engine:** `ThreadPoolExecutor`, OS `CopyFile2`, long paths, metadata preserve, retries, mirror/move.
+- **Remove Engine:** Permanent unlink (skips Recycle Bin); `superremove` / `sprm`.
 - **Unpack Engine:** `zipfile`, `tarfile`, `py7zr`, external `7z.exe` for RAR.
 - **Distribution:** `@involvex/supercopy` (npm/Bun) + NSIS installer.
 
@@ -16,7 +17,8 @@ SuperCopy is a Windows CLI-first file utility for multi-threaded copying and arc
 
 - `supercopy.py`: CLI + engines + lazy GUI.
 - `bin/supercopy.js`: Bun/Node wrapper → `dist/SuperCopy.exe` (fails fast if missing).
-- `tests/test_cli.py`: pytest coverage for CLI behavior.
+- `bin/superremove.js`: Same exe with `--remove` prepended.
+- `tests/test_cli.py`, `tests/test_remove.py`: pytest coverage.
 - `build.bat`: `--nopause`, `--cli` (slim build).
 - `.npmignore`: publishes `dist/SuperCopy.exe` despite gitignore.
 - `package.json`, `requirements.txt`, `installer.nsi`.
@@ -27,6 +29,7 @@ SuperCopy is a Windows CLI-first file utility for multi-threaded copying and arc
 bun run build          # full
 bun run build:cli      # slim CLI
 python supercopy.py C:\src D:\dst --quiet
+python supercopy.py --remove C:\scratch\old --quiet
 python -m pytest tests -q
 ```
 

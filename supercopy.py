@@ -1,10 +1,11 @@
 """
-SuperCopy: A high-performance file copy and unpack utility for Windows.
+SuperCopy: A high-performance file copy, unpack, and remove utility for Windows.
 """
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import fnmatch
 import hashlib
 import json
@@ -24,6 +25,23 @@ from tqdm import tqdm
 
 ProgressCallback = Callable[[str, object], None]
 FileEntry = Tuple[str, str, str, int]  # source_path, rel_dir, name, size
+
+# Windows FILE_DISPOSITION_INFO_EX flags for permanent unlink.
+_FILE_DISPOSITION_FLAG_DELETE = 0x00000001
+_FILE_DISPOSITION_FLAG_POSIX_SEMANTICS = 0x00000002
+_FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE = 0x00000010
+_FileDispositionInfoEx = 21
+_DELETE = 0x00010000
+_FILE_SHARE_READ = 0x00000001
+_FILE_SHARE_WRITE = 0x00000002
+_FILE_SHARE_DELETE = 0x00000004
+_OPEN_EXISTING = 3
+_FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+_INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+
+class _FILE_DISPOSITION_INFO_EX(ctypes.Structure):
+    _fields_ = [("Flags", ctypes.c_uint32)]
 
 
 # --- HELPER FUNCTIONS ---
@@ -139,6 +157,85 @@ def validate_buffer_size(buffer_size: int) -> int:
     return buffer_size
 
 
+def is_filesystem_root(path: str) -> bool:
+    """True for drive roots (C:\\) and UNC share roots (\\\\server\\share)."""
+    raw = strip_long_path(os.path.abspath(path))
+    norm = os.path.normpath(raw)
+    drive, tail = os.path.splitdrive(norm)
+    if not drive:
+        return False
+    return tail.strip("\\/") == ""
+
+
+def same_volume(path_a: str, path_b: str) -> bool:
+    """True when both paths resolve to the same Windows volume / drive."""
+    a = strip_long_path(os.path.abspath(path_a))
+    b = strip_long_path(os.path.abspath(path_b))
+    drive_a, _ = os.path.splitdrive(a)
+    drive_b, _ = os.path.splitdrive(b)
+    if drive_a and drive_b:
+        return os.path.normcase(drive_a) == os.path.normcase(drive_b)
+    try:
+        return os.stat(to_long_path(a)).st_dev == os.stat(to_long_path(b)).st_dev
+    except OSError:
+        return False
+
+
+def _windows_posix_unlink(long_path: str) -> None:
+    """Delete via SetFileInformationByHandle with POSIX + ignore-readonly flags."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    kernel32.SetFileInformationByHandle.restype = ctypes.c_bool
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+
+    handle = kernel32.CreateFileW(
+        long_path,
+        _DELETE,
+        _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE,
+        None,
+        _OPEN_EXISTING,
+        _FILE_FLAG_OPEN_REPARSE_POINT,
+        None,
+    )
+    if handle in (None, 0, _INVALID_HANDLE_VALUE) or handle == ctypes.c_void_p(-1).value:
+        raise OSError(ctypes.get_last_error(), f"CreateFileW failed for {long_path}")
+    try:
+        info = _FILE_DISPOSITION_INFO_EX(
+            _FILE_DISPOSITION_FLAG_DELETE
+            | _FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+            | _FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE
+        )
+        ok = kernel32.SetFileInformationByHandle(
+            handle,
+            _FileDispositionInfoEx,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        )
+        if not ok:
+            raise OSError(
+                ctypes.get_last_error(),
+                f"SetFileInformationByHandle failed for {long_path}",
+            )
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def permanent_unlink(path: str) -> None:
+    """Permanently delete a file (never sends it to the Recycle Bin)."""
+    long_path = to_long_path(path)
+    if os.name == "nt":
+        try:
+            _windows_posix_unlink(long_path)
+            return
+        except OSError:
+            pass
+        try:
+            os.chmod(long_path, 0o666)
+        except OSError:
+            pass
+    os.remove(long_path)
+
+
 # --- CORE ENGINE ---
 
 
@@ -161,39 +258,55 @@ class CopyEngine:
         scan_errors: List[Tuple[str, str]] = []
 
         source_dir_long = to_long_path(source_dir)
+        # Stack of (rel_root, absolute_long_path)
+        stack: List[Tuple[str, str]] = [("", source_dir_long)]
 
-        for root, dirs, files in os.walk(source_dir_long):
-            rel_root = os.path.relpath(strip_long_path(root), source_dir)
-            if rel_root == ".":
-                rel_root = ""
+        while stack:
+            rel_root, root_long = stack.pop()
+            try:
+                with os.scandir(root_long) as iterator:
+                    entries = list(iterator)
+            except OSError as e:
+                scan_errors.append((strip_long_path(root_long), str(e)))
+                continue
 
-            # Prune explicitly excluded directories early (still walk for includes)
-            dirs[:] = [
-                d
-                for d in dirs
-                if not (
-                    exclude
-                    and path_matches_any(
-                        os.path.join(rel_root, d) if rel_root else d, exclude
-                    )
-                )
-            ]
+            child_dirs: List[Tuple[str, str]] = []
+            file_names: List[str] = []
 
-            if collect_empty_dirs and not files and not dirs:
+            for entry in entries:
+                try:
+                    is_dir = entry.is_dir(follow_symlinks=False)
+                except OSError as e:
+                    scan_errors.append((strip_long_path(entry.path), str(e)))
+                    continue
+
+                name = entry.name
+                rel_child = os.path.join(rel_root, name) if rel_root else name
+
+                if is_dir:
+                    if exclude and path_matches_any(rel_child, exclude):
+                        continue
+                    child_dirs.append((rel_child, entry.path))
+                else:
+                    file_names.append(name)
+                    if not should_include_path(rel_child, include, exclude):
+                        continue
+                    source_path = strip_long_path(entry.path)
+                    try:
+                        file_size = entry.stat(follow_symlinks=False).st_size
+                        total_size += file_size
+                        file_list.append(
+                            (source_path, rel_root or ".", name, file_size)
+                        )
+                    except OSError as e:
+                        scan_errors.append((source_path, str(e)))
+
+            if collect_empty_dirs and not file_names and not child_dirs:
                 if rel_root and should_include_path(rel_root, include, exclude):
                     empty_dirs.append(rel_root)
 
-            for file in files:
-                rel_file = os.path.join(rel_root, file) if rel_root else file
-                if not should_include_path(rel_file, include, exclude):
-                    continue
-                source_path = os.path.join(strip_long_path(root), file)
-                try:
-                    file_size = os.path.getsize(to_long_path(source_path))
-                    total_size += file_size
-                    file_list.append((source_path, rel_root or ".", file, file_size))
-                except OSError as e:
-                    scan_errors.append((source_path, str(e)))
+            # Depth-first: push so later children are visited first (stable enough)
+            stack.extend(reversed(child_dirs))
 
         return file_list, total_size, empty_dirs, scan_errors
 
@@ -219,24 +332,53 @@ class CopyEngine:
                 return False
         return False
 
-    def _copy_bytes(
-        self, source_path: str, dest_path: str, buffer_size: int
-    ) -> None:
-        src = to_long_path(source_path)
-        dst = to_long_path(dest_path)
-        parent = os.path.dirname(strip_long_path(dst))
+    def _ensure_parent(self, dest_path: str) -> None:
+        parent = os.path.dirname(strip_long_path(dest_path))
         if parent:
             os.makedirs(to_long_path(parent), exist_ok=True)
-        with open(src, "rb") as fsrc, open(dst, "wb") as fdest:
-            while True:
-                chunk = fsrc.read(buffer_size)
-                if not chunk:
-                    break
-                fdest.write(chunk)
+
+    def _copy_bytes(
+        self,
+        source_path: str,
+        dest_path: str,
+        buffer_size: int,
+        hash_while: bool = False,
+    ) -> Optional[str]:
+        """Copy file bytes. When hash_while, return SHA-256 of the source stream.
+
+        Without hash_while on Windows, uses shutil.copyfile (CopyFile2).
+        --buffer only applies to the hash-while / Python fallback path.
+        """
+        src = to_long_path(source_path)
+        dst = to_long_path(dest_path)
+
+        def do_write() -> Optional[str]:
+            if hash_while:
+                sha256 = hashlib.sha256()
+                with open(src, "rb") as fsrc, open(dst, "wb") as fdest:
+                    while True:
+                        chunk = fsrc.read(buffer_size)
+                        if not chunk:
+                            break
+                        sha256.update(chunk)
+                        fdest.write(chunk)
+                return sha256.hexdigest()
+            shutil.copyfile(src, dst)
+            return None
+
+        try:
+            return do_write()
+        except FileNotFoundError:
+            self._ensure_parent(dst)
+            return do_write()
 
     def _preserve_metadata(self, source_path: str, dest_path: str) -> None:
         try:
-            shutil.copystat(to_long_path(source_path), to_long_path(dest_path), follow_symlinks=True)
+            shutil.copystat(
+                to_long_path(source_path),
+                to_long_path(dest_path),
+                follow_symlinks=True,
+            )
         except OSError:
             pass
 
@@ -265,6 +407,17 @@ class CopyEngine:
                 sha256.update(chunk)
         return sha256.hexdigest()
 
+    def _try_rename_move(self, source_path: str, dest_path: str) -> bool:
+        """Same-volume move via os.replace. Returns True on success."""
+        if not same_volume(source_path, dest_path):
+            return False
+        try:
+            self._ensure_parent(dest_path)
+            os.replace(to_long_path(source_path), to_long_path(dest_path))
+            return True
+        except OSError:
+            return False
+
     def _copy_file_task(
         self,
         source_path: str,
@@ -278,48 +431,59 @@ class CopyEngine:
         retries: int = 0,
         retry_wait: float = 1.0,
         move: bool = False,
+        known_size: Optional[int] = None,
     ):
         """The actual file copy operation performed by a worker thread."""
         try:
+            size = known_size
+            if size is None:
+                size = os.path.getsize(to_long_path(source_path))
+
             if self._should_skip_conflict(source_path, dest_path, on_conflict):
-                progress_callback("skip", os.path.getsize(to_long_path(source_path)))
-                return (source_path, None, "skipped")
+                progress_callback("skip", size)
+                return (source_path, None, "skipped", size)
 
             if dry_run:
-                size = os.path.getsize(to_long_path(source_path))
                 progress_callback("file", size)
-                return (source_path, None, "dry-run")
+                return (source_path, None, "dry-run", size)
 
             def do_copy():
-                original_checksum = None
+                # Same-volume rename when moving without verify
+                if move and not verify and on_conflict == "overwrite":
+                    if self._try_rename_move(source_path, dest_path):
+                        if preserve_metadata:
+                            # Metadata already moves with the file
+                            pass
+                        return
+
                 if verify:
-                    original_checksum = self._hash_file(source_path, buffer_size)
-
-                self._copy_bytes(source_path, dest_path, buffer_size)
-
-                if preserve_metadata:
-                    self._preserve_metadata(source_path, dest_path)
-
-                if verify and original_checksum:
-                    if not self._verify_checksum(
+                    original_checksum = self._copy_bytes(
+                        source_path, dest_path, buffer_size, hash_while=True
+                    )
+                    if preserve_metadata:
+                        self._preserve_metadata(source_path, dest_path)
+                    if original_checksum and not self._verify_checksum(
                         dest_path, original_checksum, buffer_size
                     ):
                         raise Exception("Checksum mismatch")
+                else:
+                    self._copy_bytes(source_path, dest_path, buffer_size)
+                    if preserve_metadata:
+                        self._preserve_metadata(source_path, dest_path)
 
-                if move:
+                if move and os.path.exists(to_long_path(source_path)):
                     try:
-                        os.remove(to_long_path(source_path))
+                        permanent_unlink(source_path)
                     except OSError as e:
                         raise Exception(f"Copied but failed to remove source: {e}")
 
             retry_call(do_copy, retries, retry_wait)
 
-            file_size = os.path.getsize(to_long_path(dest_path))
-            progress_callback("file", file_size)
-            return (source_path, None, "copied")
+            progress_callback("file", size)
+            return (source_path, None, "copied", size)
         except Exception as e:
             progress_callback("file", 0)
-            return (source_path, str(e), "error")
+            return (source_path, str(e), "error", 0)
 
     def _mirror_delete_extras(
         self,
@@ -335,7 +499,9 @@ class CopyEngine:
         if not os.path.isdir(to_long_path(dest_dir)):
             return errors
 
-        # Collect dest files
+        kept_norm = {p.replace("\\", "/") for p in kept_rel_files}
+        kept_dirs_norm = {p.replace("\\", "/") for p in kept_rel_dirs}
+
         to_delete_files: List[str] = []
         to_delete_dirs: List[str] = []
         for root, dirs, files in os.walk(to_long_path(dest_dir), topdown=False):
@@ -345,21 +511,15 @@ class CopyEngine:
             for file in files:
                 rel_file = os.path.join(rel_root, file) if rel_root else file
                 rel_norm = rel_file.replace("\\", "/")
-                kept_norm = {p.replace("\\", "/") for p in kept_rel_files}
                 if rel_norm not in kept_norm and rel_file not in kept_rel_files:
                     to_delete_files.append(os.path.join(strip_long_path(root), file))
             for d in dirs:
                 rel_d = os.path.join(rel_root, d) if rel_root else d
-                # Keep if any kept file lives under it or it is an empty dir we kept
-                prefix = rel_d.replace("\\", "/") + "/"
+                rel_d_norm = rel_d.replace("\\", "/")
+                prefix = rel_d_norm + "/"
                 kept = any(
-                    p.replace("\\", "/").startswith(prefix)
-                    or p.replace("\\", "/") == rel_d.replace("\\", "/")
-                    for p in kept_rel_files
-                ) or any(
-                    p.replace("\\", "/") == rel_d.replace("\\", "/")
-                    for p in kept_rel_dirs
-                )
+                    p.startswith(prefix) or p == rel_d_norm for p in kept_norm
+                ) or (rel_d_norm in kept_dirs_norm)
                 if not kept:
                     to_delete_dirs.append(os.path.join(strip_long_path(root), d))
 
@@ -368,7 +528,7 @@ class CopyEngine:
                 if dry_run:
                     progress_callback("mirror-delete", path)
                 else:
-                    os.remove(to_long_path(path))
+                    permanent_unlink(path)
                     progress_callback("mirror-delete", path)
             except OSError as e:
                 errors.append((path, str(e)))
@@ -491,12 +651,13 @@ class CopyEngine:
                         retries,
                         retry_wait,
                         move,
-                    ): (src_path, rel_path, file_name)
-                    for src_path, rel_path, file_name, _ in file_list
+                        file_size,
+                    ): (src_path, rel_path, file_name, file_size)
+                    for src_path, rel_path, file_name, file_size in file_list
                 }
 
                 for future in as_completed(futures):
-                    path, error, status = future.result()
+                    path, error, status, nbytes = future.result()
                     if error:
                         errors.append((path, error))
                         stats["errors"] += 1
@@ -504,10 +665,7 @@ class CopyEngine:
                         stats["skipped"] += 1
                     else:
                         stats["copied"] += 1
-                        try:
-                            stats["bytes"] += os.path.getsize(to_long_path(path))
-                        except OSError:
-                            pass
+                        stats["bytes"] += nbytes
 
             if mirror:
                 kept_files = set()
@@ -549,7 +707,7 @@ class CopyEngine:
             file_size = os.path.getsize(to_long_path(source))
             progress_callback("start", {"files": 1, "bytes": file_size})
 
-            path, error, status = self._copy_file_task(
+            path, error, status, nbytes = self._copy_file_task(
                 source,
                 dest_file,
                 buffer_size,
@@ -561,6 +719,7 @@ class CopyEngine:
                 retries,
                 retry_wait,
                 move,
+                file_size,
             )
             if error:
                 errors = [(source, error)]
@@ -569,7 +728,217 @@ class CopyEngine:
                 stats["skipped"] = 1
             else:
                 stats["copied"] = 1
-                stats["bytes"] = file_size
+                stats["bytes"] = nbytes
+
+        progress_callback("finish", stats)
+        return errors, stats
+
+
+class RemoveEngine:
+    """Permanent, recycle-bin-skipping multi-threaded file/directory remover."""
+
+    def _collect_tree(
+        self,
+        root: str,
+        include: Sequence[str],
+        exclude: Sequence[str],
+    ) -> Tuple[List[Tuple[str, int]], List[str], List[Tuple[str, str]], int]:
+        """Return (files with sizes), dirs deepest-first, scan errors, total bytes."""
+        files: List[Tuple[str, int]] = []
+        dirs: List[str] = []
+        scan_errors: List[Tuple[str, str]] = []
+        total_size = 0
+        root_abs = os.path.abspath(root)
+        stack: List[Tuple[str, str]] = [("", to_long_path(root_abs))]
+        all_dirs: List[Tuple[int, str]] = []  # (depth, path)
+
+        while stack:
+            rel_root, root_long = stack.pop()
+            try:
+                with os.scandir(root_long) as iterator:
+                    entries = list(iterator)
+            except OSError as e:
+                scan_errors.append((strip_long_path(root_long), str(e)))
+                continue
+
+            for entry in entries:
+                try:
+                    is_dir = entry.is_dir(follow_symlinks=False)
+                except OSError as e:
+                    scan_errors.append((strip_long_path(entry.path), str(e)))
+                    continue
+
+                name = entry.name
+                rel_child = os.path.join(rel_root, name) if rel_root else name
+                abs_path = strip_long_path(entry.path)
+
+                if is_dir:
+                    if exclude and path_matches_any(rel_child, exclude):
+                        continue
+                    depth = rel_child.count(os.sep) + (1 if rel_child else 0)
+                    all_dirs.append((depth, abs_path))
+                    stack.append((rel_child, entry.path))
+                else:
+                    if not should_include_path(rel_child, include, exclude):
+                        continue
+                    try:
+                        size = entry.stat(follow_symlinks=False).st_size
+                        files.append((abs_path, size))
+                        total_size += size
+                    except OSError as e:
+                        scan_errors.append((abs_path, str(e)))
+
+        # Deepest directories first so rmdir succeeds after children are gone
+        all_dirs.sort(key=lambda item: item[0], reverse=True)
+        dirs = [p for _, p in all_dirs]
+        # Always try to remove the root itself last among dirs
+        if should_include_path(".", include, exclude) or (
+            not include and not exclude
+        ):
+            if root_abs not in dirs:
+                dirs.append(root_abs)
+
+        return files, dirs, scan_errors, total_size
+
+    def run_remove(
+        self,
+        paths: Sequence[str],
+        workers: int,
+        progress_callback: ProgressCallback,
+        dry_run: bool = False,
+        include: Optional[Sequence[str]] = None,
+        exclude: Optional[Sequence[str]] = None,
+        retries: int = 0,
+        retry_wait: float = 1.0,
+    ):
+        include = include or []
+        exclude = exclude or []
+        errors: List[Tuple[str, str]] = []
+        stats = {
+            "deleted": 0,
+            "dirs_removed": 0,
+            "errors": 0,
+            "bytes": 0,
+            "dry_run": dry_run,
+        }
+
+        if not paths:
+            raise ValueError("No paths given to remove.")
+
+        for raw in paths:
+            if is_filesystem_root(raw):
+                raise ValueError(
+                    f"Refusing to remove filesystem root: {os.path.abspath(raw)}"
+                )
+
+        all_files: List[Tuple[str, int]] = []
+        all_dirs: List[str] = []
+        seen_dirs = set()
+
+        for raw in paths:
+            abs_path = os.path.abspath(raw)
+            if not os.path.exists(to_long_path(abs_path)):
+                errors.append((abs_path, "Path does not exist"))
+                stats["errors"] += 1
+                continue
+
+            if os.path.isfile(to_long_path(abs_path)) or os.path.islink(
+                to_long_path(abs_path)
+            ):
+                name = os.path.basename(abs_path)
+                if should_include_path(name, include, exclude):
+                    try:
+                        size = os.path.getsize(to_long_path(abs_path))
+                    except OSError:
+                        size = 0
+                    all_files.append((abs_path, size))
+                continue
+
+            if os.path.isdir(to_long_path(abs_path)):
+                files, dirs, scan_errors, _total = self._collect_tree(
+                    abs_path, include, exclude
+                )
+                for path, msg in scan_errors:
+                    errors.append((path, msg))
+                    stats["errors"] += 1
+                all_files.extend(files)
+                for d in dirs:
+                    if d not in seen_dirs:
+                        seen_dirs.add(d)
+                        all_dirs.append(d)
+
+        progress_callback(
+            "start",
+            {
+                "files": len(all_files),
+                "bytes": sum(s for _, s in all_files),
+            },
+        )
+
+        def delete_one(item: Tuple[str, int]):
+            path, size = item
+            if dry_run:
+                progress_callback("file", size)
+                return (path, None, size)
+            try:
+
+                def do_delete():
+                    permanent_unlink(path)
+
+                retry_call(do_delete, retries, retry_wait)
+                progress_callback("file", size)
+                return (path, None, size)
+            except Exception as e:
+                progress_callback("file", 0)
+                return (path, str(e), 0)
+
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
+            futures = [executor.submit(delete_one, item) for item in all_files]
+            for future in as_completed(futures):
+                path, error, nbytes = future.result()
+                if error:
+                    errors.append((path, error))
+                    stats["errors"] += 1
+                else:
+                    stats["deleted"] += 1
+                    stats["bytes"] += nbytes
+
+        # Directories deepest-first (already ordered); also keep sort by path depth
+        all_dirs.sort(
+            key=lambda p: strip_long_path(p).count(os.sep),
+            reverse=True,
+        )
+        for dir_path in all_dirs:
+            try:
+                if dry_run:
+                    progress_callback("dir", dir_path)
+                    stats["dirs_removed"] += 1
+                    continue
+                # Skip if filters left files behind
+                try:
+                    with os.scandir(to_long_path(dir_path)) as it:
+                        if any(True for _ in it):
+                            continue
+                except OSError:
+                    continue
+
+                def do_rmdir(p=dir_path):
+                    os.rmdir(to_long_path(p))
+
+                retry_call(do_rmdir, retries, retry_wait)
+                progress_callback("dir", dir_path)
+                stats["dirs_removed"] += 1
+            except OSError as e:
+                # Non-empty after filtered delete is expected; only record unexpected
+                if getattr(e, "winerror", None) not in (145, None) and e.errno not in (
+                    39,
+                    66,
+                    None,
+                ):
+                    # 145 = ERROR_DIR_NOT_EMPTY on Windows; ignore those quietly
+                    pass
+                # Ignore non-empty / already gone
+                continue
 
         progress_callback("finish", stats)
         return errors, stats
@@ -1302,7 +1671,10 @@ def get_parser():
         "--buffer",
         type=int,
         default=1048576,
-        help="I/O buffer size in bytes (copy mode; must be >= 1).",
+        help=(
+            "I/O buffer size in bytes for verify/hashing (must be >= 1). "
+            "Plain copies use the OS copier and ignore this size."
+        ),
     )
     parser.add_argument(
         "--verify",
@@ -1392,13 +1764,14 @@ def _one_line_help(text: Optional[str]) -> str:
     return " ".join(text.replace("\n", " ").split())
 
 
-def generate_completion(parser, shell):
-    """Generates shell completion scripts for supercopy and scpy."""
+def generate_completion(parser, shell, commands: Optional[Sequence[str]] = None):
+    """Generates shell completion scripts for the given command names."""
     options = []
     for action in parser._actions:
         options.extend(action.option_strings)
     options = sorted(set(opt for opt in options if opt.startswith("-")))
-    commands = ["supercopy", "SuperCopy", "scpy"]
+    commands = list(commands) if commands else ["supercopy", "SuperCopy", "scpy"]
+    func_name = "_supercopy" if "supercopy" in commands or "scpy" in commands else "_superremove"
 
     if shell == "powershell":
         options_str = "@('" + "', '".join(options) + "')"
@@ -1432,7 +1805,7 @@ foreach ($cmd in @({cmds})) {{
         cmd_list = " ".join(commands)
         print(
             f"""
-_supercopy_completion() {{
+{func_name}_completion() {{
     local cur opts
     COMPREPLY=()
     cur="${{COMP_WORDS[COMP_CWORD]}}"
@@ -1445,7 +1818,7 @@ _supercopy_completion() {{
     return 0
 }}
 for cmd in {cmd_list}; do
-    complete -o filenames -F _supercopy_completion "$cmd"
+    complete -o filenames -F {func_name}_completion "$cmd"
 done
 """
         )
@@ -1462,21 +1835,106 @@ done
                 for opt in action.option_strings:
                     opts_with_help.append(f"'{opt}[{help_text}]'")
         opts_str = " \\\n        ".join(opts_with_help)
+        cmd_list = " ".join(commands)
         print(
             f"""
-#compdef supercopy SuperCopy scpy
+#compdef {" ".join(commands)}
 
-_supercopy() {{
+{func_name}() {{
     _arguments \\
         {opts_str} \\
         '*:file:_files'
 }}
 
-compdef _supercopy supercopy SuperCopy scpy
+compdef {func_name} {cmd_list}
 """
         )
     else:
         raise ValueError(f"Unsupported shell: {shell}")
+
+
+def get_remove_parser():
+    """ArgumentParser for permanent remove mode (superremove / sprm)."""
+    current_version = get_version_from_package_json()
+    parser = argparse.ArgumentParser(
+        prog="superremove",
+        description=(
+            "Permanently delete files and directories (skips the Recycle Bin)."
+        ),
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog=(
+            "Commands:\n"
+            "  completion [bash|zsh|powershell]  Generate shell completion scripts.\n"
+            "\n"
+            "Examples:\n"
+            "  sprm C:\\scratch\\old\n"
+            "  superremove D:\\cache --exclude '*.log' -w 8\n"
+            "  sprm C:\\tmp\\a C:\\tmp\\b --dry-run --json\n"
+        ),
+    )
+    parser.add_argument(
+        "-v",
+        "--version",
+        action="version",
+        version=f"%(prog)s {current_version}",
+        help="Show program's version number and exit.",
+    )
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        help="One or more files or directories to delete permanently.",
+    )
+    parser.add_argument(
+        "-w",
+        "--workers",
+        type=int,
+        default=os.cpu_count() or 4,
+        help="Concurrent delete threads.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show what would be deleted without removing anything.",
+    )
+    parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="Exclude paths matching GLOB (repeatable).",
+    )
+    parser.add_argument(
+        "--include",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="Only include paths matching GLOB (repeatable).",
+    )
+    parser.add_argument(
+        "-q",
+        "--quiet",
+        action="store_true",
+        help="Suppress progress bars and non-error output.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="json_output",
+        help="Print a JSON summary to stdout when finished.",
+    )
+    parser.add_argument(
+        "--retries",
+        type=int,
+        default=0,
+        help="Retry count for locked/transient I/O errors (default: 0).",
+    )
+    parser.add_argument(
+        "--retry-wait",
+        type=float,
+        default=1.0,
+        help="Seconds to wait between retries (default: 1.0).",
+    )
+    return parser
 
 
 def main_cli(argv: Optional[Sequence[str]] = None):
@@ -1690,15 +2148,144 @@ def main_cli(argv: Optional[Sequence[str]] = None):
         return 1
 
 
-if __name__ == "__main__":
-    is_cli_mode = len(sys.argv) > 1
+def main_remove(argv: Optional[Sequence[str]] = None):
+    """CLI entry for permanent remove mode (superremove / sprm)."""
+    parser = get_remove_parser()
+    argv = list(argv) if argv is not None else sys.argv[1:]
 
-    if is_cli_mode:
+    # Strip the internal dispatcher flag if present
+    if argv and argv[0] == "--remove":
+        argv = argv[1:]
+
+    if len(argv) > 0 and argv[0] == "completion":
+        shell = argv[1] if len(argv) > 1 else "powershell"
+        if shell not in ["bash", "zsh", "powershell"]:
+            safe_print(
+                f"Error: Invalid shell '{shell}'. Choices are bash, zsh, powershell.",
+                file=sys.stderr,
+            )
+            return 1
+        generate_completion(
+            parser, shell, commands=["superremove", "sprm"]
+        )
+        return 0
+
+    args = parser.parse_args(argv)
+
+    if not args.paths:
+        parser.print_help()
+        safe_print("\nError: at least one path is required.", file=sys.stderr)
+        return 2
+
+    for p in args.paths:
+        if is_filesystem_root(p):
+            safe_print(
+                f"Error: refusing to remove filesystem root: {os.path.abspath(p)}",
+                file=sys.stderr,
+            )
+            return 2
+
+    quiet = args.quiet or args.json_output
+    pbar_files = None
+    pbar_bytes = None
+    start_time = time.time()
+
+    def cli_progress_callback(event_type, data):
+        nonlocal pbar_files, pbar_bytes
+        if quiet:
+            return
+        if event_type == "start":
+            pbar_files = tqdm(total=data["files"], unit="file", desc="Files")
+            pbar_bytes = tqdm(
+                total=data["bytes"],
+                unit="B",
+                desc="Size ",
+                unit_scale=True,
+                unit_divisor=1024,
+            )
+        elif event_type == "file":
+            if pbar_files:
+                pbar_files.update(1)
+            if pbar_bytes and isinstance(data, (int, float)) and data > 0:
+                pbar_bytes.update(data)
+        elif event_type == "finish":
+            if pbar_files:
+                pbar_files.close()
+            if pbar_bytes:
+                pbar_bytes.close()
+
+    try:
+        if not quiet:
+            verb = "[dry-run] Removing" if args.dry_run else "Removing"
+            safe_print(f"{verb} {len(args.paths)} path(s)...")
+
+        engine = RemoveEngine()
+        errors, stats = engine.run_remove(
+            args.paths,
+            args.workers,
+            cli_progress_callback,
+            dry_run=args.dry_run,
+            include=args.include,
+            exclude=args.exclude,
+            retries=args.retries,
+            retry_wait=args.retry_wait,
+        )
+
+        elapsed = time.time() - start_time
+        summary = {
+            "ok": len(errors) == 0,
+            "mode": "remove",
+            "paths": [os.path.abspath(p) for p in args.paths],
+            "deleted": stats.get("deleted", 0),
+            "dirs_removed": stats.get("dirs_removed", 0),
+            "errors": len(errors),
+            "bytes": stats.get("bytes", 0),
+            "elapsed_sec": round(elapsed, 3),
+            "dry_run": args.dry_run,
+            "error_details": [{"path": p, "message": m} for p, m in errors],
+        }
+
+        if args.json_output:
+            print(json.dumps(summary))
+        elif not quiet:
+            safe_print("\n----- Remove Operation Summary -----")
+            if not errors:
+                safe_print(
+                    f"OK: deleted={stats.get('deleted', 0)} "
+                    f"dirs={stats.get('dirs_removed', 0)} "
+                    f"bytes={stats.get('bytes', 0)} "
+                    f"elapsed={elapsed:.2f}s"
+                )
+            else:
+                safe_print(f"Completed with {len(errors)} errors.", file=sys.stderr)
+                for path, msg in errors:
+                    safe_print(f"  - {path}: {msg}", file=sys.stderr)
+            safe_print("------------------------------------")
+
+        return 1 if errors else 0
+
+    except ValueError as e:
+        if args.json_output:
+            print(json.dumps({"ok": False, "error": str(e)}))
+        else:
+            safe_print(f"Error: {e}", file=sys.stderr)
+        return 2
+    except Exception as e:
+        if args.json_output:
+            print(json.dumps({"ok": False, "error": str(e)}))
+        else:
+            safe_print(f"\nAn unexpected error occurred: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    argv = sys.argv[1:]
+    if argv and argv[0] == "--remove":
+        sys.exit(main_remove(argv))
+    elif argv:
         sys.exit(main_cli())
     else:
         try:
-            import ctypes
-
             console_window = ctypes.windll.kernel32.GetConsoleWindow()
             if console_window != 0:
                 ctypes.windll.user32.ShowWindow(console_window, 0)

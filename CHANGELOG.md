@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bun-friendly shim with missing-exe guidance; `.npmignore` ships `dist/SuperCopy.exe`
 - Slim CLI build: `build.bat --cli` / `bun run build:cli`
 - pytest suite under `tests/`
+- SuperRemove: `superremove` / `sprm` bins; permanent delete (skips Recycle Bin)
+- Remove CLI: multi-path, filters, dry-run, JSON, workers, retries; refuses drive roots
 
 ### Changed
 
@@ -28,6 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shell completion: path fallback, `scpy` alias, single-line Zsh help
 - `build.bat` supports `--nopause` / skips pause under npm/CI
 - README focused on CLI + Bun usage; package description updated
+- Copy hot path uses OS `CopyFile2` (`shutil.copyfile`); `--buffer` applies to verify/hashing
+- Directory scan uses `os.scandir` (size from `DirEntry.stat`)
+- `--verify` hashes while copying (two reads instead of three)
+- Same-volume `--move` uses `os.replace` when possible
+- Mirror delete builds the kept-path set once per run
 
 ### Fixed
 

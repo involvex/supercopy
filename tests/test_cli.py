@@ -200,3 +200,45 @@ def test_mirror_deletes_extra(tmp_path: Path):
     assert code == 0
     assert (dst / "src" / "keep.txt").exists()
     assert not (dst / "src" / "extra.txt").exists()
+
+
+def test_copy_bytes_match_after_fast_path(tmp_path: Path):
+    payload = b"fast-path-" + os.urandom(64 * 1024)
+    src = _write(tmp_path / "big.bin", payload)
+    dst = tmp_path / "out.bin"
+    code = supercopy.main_cli([str(src), str(dst), "--quiet"])
+    assert code == 0
+    assert dst.read_bytes() == payload
+
+
+def test_same_volume_move_removes_source(tmp_path: Path):
+    src = _write(tmp_path / "src.txt", b"moved")
+    dst = tmp_path / "dst.txt"
+    code = supercopy.main_cli([str(src), str(dst), "--move", "--quiet"])
+    assert code == 0
+    assert dst.read_bytes() == b"moved"
+    assert not src.exists()
+
+
+def test_verify_detects_mismatch(tmp_path: Path, monkeypatch):
+    src = _write(tmp_path / "a.txt", b"abc")
+    dst = tmp_path / "b.txt"
+
+    real_verify = supercopy.CopyEngine._verify_checksum
+
+    def always_fail(self, *args, **kwargs):
+        return False
+
+    monkeypatch.setattr(supercopy.CopyEngine, "_verify_checksum", always_fail)
+    code = supercopy.main_cli([str(src), str(dst), "--verify", "--quiet"])
+    assert code == 1
+    # restore unused reference for clarity in failure dumps
+    assert real_verify is not None
+
+
+def test_verify_success(tmp_path: Path):
+    src = _write(tmp_path / "a.txt", b"abc123")
+    dst = tmp_path / "b.txt"
+    code = supercopy.main_cli([str(src), str(dst), "--verify", "--quiet"])
+    assert code == 0
+    assert dst.read_bytes() == b"abc123"

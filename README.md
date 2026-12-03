@@ -4,7 +4,7 @@
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)
 
-High-performance **Windows CLI** for multi-threaded file copy and archive unpacking. Optional GUI is available when launched with no arguments.
+High-performance **Windows CLI** for multi-threaded file copy, archive unpacking, and permanent delete. Optional GUI is available when launched with no arguments.
 
 Designed to be faster and more scriptable than the default Windows copy dialog, with filters, dry-run, conflict policies, SHA-256 verify, and Bun/npm distribution.
 
@@ -12,7 +12,8 @@ Designed to be faster and more scriptable than the default Windows copy dialog, 
 
 ## Features
 
-- **Multi-threaded copy** with configurable workers and buffer size
+- **Multi-threaded copy** using the Windows OS copier (`CopyFile2` via `shutil.copyfile`)
+- **SuperRemove** (`superremove` / `sprm`): permanent delete that skips the Recycle Bin
 - **Conflict policy:** `--on-conflict overwrite|skip|update`
 - **Filters:** `--include` / `--exclude` globs
 - **Dry-run, quiet, JSON** summaries for scripting
@@ -20,9 +21,9 @@ Designed to be faster and more scriptable than the default Windows copy dialog, 
 - **Retries** for locked / flaky I/O
 - **Long-path** support via `\\?\` prefixes
 - **Empty directories** recreated (disable with `--no-empty-dirs`)
-- **Mirror / move** modes (`--mirror`, `--move`)
+- **Mirror / move** modes (`--mirror`, `--move`; same-volume move uses rename)
 - **Archive unpack / list:** `.zip`, `.7z`, `.rar`, `.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`, `.tar.xz`
-- **Shell completions** for PowerShell, Bash, and Zsh (`supercopy` / `scpy`)
+- **Shell completions** for PowerShell, Bash, and Zsh (`supercopy` / `scpy`, `superremove` / `sprm`)
 - **Optional GUI** when run with no arguments
 
 ---
@@ -68,6 +69,9 @@ For `.rar` unpacking, install **7-Zip** and ensure `7z.exe` is on PATH: [7-Zip](
 ```shell
 supercopy <source> <destination> [options]
 scpy <source> <destination> [options]
+
+superremove <path> [path...] [options]
+sprm <path> [path...] [options]
 ```
 
 ### Copy examples
@@ -80,6 +84,16 @@ supercopy C:\data D:\backup --dry-run --json
 supercopy C:\data D:\backup --verify -w 8 -b 4194304
 supercopy C:\data D:\backup --retries 3 --retry-wait 2
 supercopy C:\data D:\backup --mirror --dry-run
+```
+
+### Remove examples
+
+Permanent delete — does **not** use the Recycle Bin. Drive roots (`C:\`) are refused.
+
+```shell
+sprm C:\scratch\old
+superremove D:\cache --exclude "*.log" -w 8
+sprm C:\tmp\a C:\tmp\b --dry-run --json
 ```
 
 ### Unpack / list examples
@@ -97,44 +111,62 @@ supercopy archive.zip --list --json
 ```powershell
 # PowerShell (current session)
 supercopy completion powershell | Out-String | Invoke-Expression
+superremove completion powershell | Out-String | Invoke-Expression
 ```
 
 ```bash
 source <(supercopy completion bash)
+source <(superremove completion bash)
 ```
 
 ```zsh
 source <(supercopy completion zsh)
+source <(superremove completion zsh)
 ```
 
 ---
 
-## CLI options
+## CLI options (copy / unpack)
 
-| Option                   | Description                              | Default    |
-| ------------------------ | ---------------------------------------- | ---------- |
-| `--unpack`               | Extract archive to destination           | off        |
-| `--list`                 | List archive contents (no extract)       | off        |
-| `-w, --workers`          | Concurrent copy threads                  | CPU count  |
-| `-b, --buffer`           | I/O buffer bytes (must be >= 1)          | 1048576    |
-| `--verify`               | SHA-256 verify after each copy           | off        |
-| `--on-conflict`          | `overwrite` / `skip` / `update`          | overwrite  |
-| `--dry-run`              | Do not write; show what would happen     | off        |
-| `--exclude GLOB`         | Exclude matching paths (repeatable)      |            |
-| `--include GLOB`         | Only include matching paths (repeatable) |            |
-| `-q, --quiet`            | Suppress progress output                 | off        |
-| `--json`                 | Print JSON summary                       | off        |
-| `--retries N`            | Retry transient I/O errors               | 0          |
-| `--retry-wait SEC`       | Wait between retries                     | 1.0        |
-| `--mirror`               | Delete dest files not in source          | off        |
-| `--move`                 | Move (copy then remove source)           | off        |
-| `--no-empty-dirs`        | Skip recreating empty directories        | off        |
-| `--no-preserve-metadata` | Do not copy mtime/attributes             | off        |
-| `--password`             | Archive password (unpack/list)           |            |
-| `-v, --version`          | Show version                             |            |
-| `completion [shell]`     | Emit completion script                   | powershell |
+| Option                   | Description                                                                    | Default    |
+| ------------------------ | ------------------------------------------------------------------------------ | ---------- |
+| `--unpack`               | Extract archive to destination                                                 | off        |
+| `--list`                 | List archive contents (no extract)                                             | off        |
+| `-w, --workers`          | Concurrent copy threads                                                        | CPU count  |
+| `-b, --buffer`           | Hash/verify I/O buffer bytes (must be >= 1); ignored by the OS plain-copy path | 1048576    |
+| `--verify`               | SHA-256 verify after each copy                                                 | off        |
+| `--on-conflict`          | `overwrite` / `skip` / `update`                                                | overwrite  |
+| `--dry-run`              | Do not write; show what would happen                                           | off        |
+| `--exclude GLOB`         | Exclude matching paths (repeatable)                                            |            |
+| `--include GLOB`         | Only include matching paths (repeatable)                                       |            |
+| `-q, --quiet`            | Suppress progress output                                                       | off        |
+| `--json`                 | Print JSON summary                                                             | off        |
+| `--retries N`            | Retry transient I/O errors                                                     | 0          |
+| `--retry-wait SEC`       | Wait between retries                                                           | 1.0        |
+| `--mirror`               | Delete dest files not in source                                                | off        |
+| `--move`                 | Move (same-volume rename when possible; else copy then remove)                 | off        |
+| `--no-empty-dirs`        | Skip recreating empty directories                                              | off        |
+| `--no-preserve-metadata` | Do not copy mtime/attributes                                                   | off        |
+| `--password`             | Archive password (unpack/list)                                                 |            |
+| `-v, --version`          | Show version                                                                   |            |
+| `completion [shell]`     | Emit completion script                                                         | powershell |
 
-Exit codes: `0` success, `1` errors / failure, `2` invalid arguments (e.g. `--buffer 0`).
+## CLI options (remove)
+
+| Option               | Description                              | Default    |
+| -------------------- | ---------------------------------------- | ---------- |
+| `-w, --workers`      | Concurrent delete threads                | CPU count  |
+| `--dry-run`          | Show what would be deleted               | off        |
+| `--exclude GLOB`     | Exclude matching paths (repeatable)      |            |
+| `--include GLOB`     | Only include matching paths (repeatable) |            |
+| `-q, --quiet`        | Suppress progress output                 | off        |
+| `--json`             | Print JSON summary                       | off        |
+| `--retries N`        | Retry transient I/O errors               | 0          |
+| `--retry-wait SEC`   | Wait between retries                     | 1.0        |
+| `-v, --version`      | Show version                             |            |
+| `completion [shell]` | Emit completion script                   | powershell |
+
+Exit codes: `0` success, `1` errors / failure, `2` invalid arguments (e.g. `--buffer 0`, remove with no paths, or filesystem root).
 
 ---
 
@@ -169,14 +201,16 @@ python -m pytest tests -q
 
 ```
 supercopy/
-├── supercopy.py          # CLI + engines (+ lazy GUI)
-├── bin/supercopy.js      # Bun/Node shim → dist/SuperCopy.exe
-├── tests/test_cli.py     # CLI unit tests
+├── supercopy.py             # CLI + engines (+ lazy GUI)
+├── bin/supercopy.js         # Bun/Node shim → dist/SuperCopy.exe
+├── bin/superremove.js       # Bun/Node shim → dist/SuperCopy.exe --remove
+├── tests/test_cli.py        # Copy/unpack CLI tests
+├── tests/test_remove.py     # SuperRemove tests
 ├── package.json
 ├── requirements.txt
 ├── build.bat
 ├── installer.nsi
-└── dist/SuperCopy.exe    # built artifact (published in npm package)
+└── dist/SuperCopy.exe       # built artifact (published in npm package)
 ```
 
 ---
