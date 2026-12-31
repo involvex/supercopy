@@ -110,3 +110,15 @@ def test_same_volume_helper(tmp_path: Path):
     b = tmp_path / "b.txt"
     _write(a)
     assert supercopy.same_volume(str(a), str(b))
+
+
+def test_remove_include_glob(tmp_path: Path):
+    keep = _write(tmp_path / "dir" / "keep.bin", b"1")
+    drop = _write(tmp_path / "dir" / "drop.txt", b"2")
+    code = supercopy.main_remove(
+        ["--remove", str(tmp_path / "dir"), "--include", "*.txt", "--quiet"]
+    )
+    assert code == 0
+    assert keep.exists()
+    assert not drop.exists()
+    assert (tmp_path / "dir").is_dir()

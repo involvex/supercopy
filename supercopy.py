@@ -28,7 +28,7 @@ FileEntry = Tuple[str, str, str, int]  # source_path, rel_dir, name, size
 
 # Keep in sync with package.json on each release. Used when the frozen
 # installer layout has no package.json beside SuperCopy.exe.
-FALLBACK_VERSION = "0.0.14"
+FALLBACK_VERSION = "0.0.15"
 
 # Windows FILE_DISPOSITION_INFO_EX flags for permanent unlink.
 _FILE_DISPOSITION_FLAG_DELETE = 0x00000001

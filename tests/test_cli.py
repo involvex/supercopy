@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tarfile
 import time
 import zipfile
 from pathlib import Path
@@ -282,3 +283,85 @@ def test_version_reads_package_json():
     pkg = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
     assert version == pkg["version"]
     assert version == supercopy.FALLBACK_VERSION
+
+
+def test_include_glob_copy(tmp_path: Path):
+    _write(tmp_path / "src" / "keep.txt", b"1")
+    _write(tmp_path / "src" / "skip.bin", b"2")
+    dst = tmp_path / "dst"
+    dst.mkdir()
+    code = supercopy.main_cli(
+        [str(tmp_path / "src"), str(dst), "--include", "*.txt", "--quiet"]
+    )
+    assert code == 0
+    assert (dst / "src" / "keep.txt").read_bytes() == b"1"
+    assert not (dst / "src" / "skip.bin").exists()
+
+
+def test_mirror_dry_run_json_counts(tmp_path: Path, capsys):
+    src = tmp_path / "src"
+    dst = tmp_path / "dst"
+    _write(src / "keep.txt", b"1")
+    dst.mkdir()
+    _write(dst / "src" / "keep.txt", b"1")
+    extra = _write(dst / "src" / "extra.txt", b"gone")
+    code = supercopy.main_cli(
+        [str(src), str(dst), "--mirror", "--dry-run", "--json"]
+    )
+    assert code == 0
+    data = json.loads(capsys.readouterr().out.strip())
+    assert data["ok"] is True
+    assert data["dry_run"] is True
+    assert data["mirror_deletes"] >= 1
+    assert extra.exists()
+    assert (dst / "src" / "keep.txt").exists()
+
+
+def test_list_zip_json(tmp_path: Path, capsys):
+    zpath = tmp_path / "a.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        zf.writestr("inside.txt", "hi")
+    code = supercopy.main_cli([str(zpath), "--list", "--json"])
+    assert code == 0
+    data = json.loads(capsys.readouterr().out)
+    names = {entry["name"] for entry in data["entries"]}
+    assert "inside.txt" in names
+    inside = next(entry for entry in data["entries"] if entry["name"] == "inside.txt")
+    assert inside["is_dir"] is False
+    assert inside["size"] == 2
+
+
+def test_unpack_zip_roundtrip(tmp_path: Path):
+    payload = b"zip-payload"
+    zpath = tmp_path / "a.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        zf.writestr("nested/inside.txt", payload)
+    dest = tmp_path / "out"
+    code = supercopy.main_cli([str(zpath), str(dest), "--unpack", "--quiet"])
+    assert code == 0
+    assert (dest / "nested" / "inside.txt").read_bytes() == payload
+
+
+def test_unpack_targz_roundtrip(tmp_path: Path):
+    payload = b"targz-payload"
+    src = _write(tmp_path / "inside.txt", payload)
+    archive = tmp_path / "a.tar.gz"
+    with tarfile.open(archive, "w:gz") as tf:
+        tf.add(src, arcname="inside.txt")
+    dest = tmp_path / "out"
+    code = supercopy.main_cli([str(archive), str(dest), "--unpack", "--quiet"])
+    assert code == 0
+    assert (dest / "inside.txt").read_bytes() == payload
+
+
+def test_unpack_7z_roundtrip(tmp_path: Path):
+    py7zr = pytest.importorskip("py7zr")
+    payload = b"seven-payload"
+    src = _write(tmp_path / "inside.txt", payload)
+    archive = tmp_path / "a.7z"
+    with py7zr.SevenZipFile(archive, "w") as zf:
+        zf.write(src, "inside.txt")
+    dest = tmp_path / "out"
+    code = supercopy.main_cli([str(archive), str(dest), "--unpack", "--quiet"])
+    assert code == 0
+    assert (dest / "inside.txt").read_bytes() == payload

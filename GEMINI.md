@@ -22,6 +22,9 @@ SuperCopy is a Windows CLI-first file utility for multi-threaded copying, archiv
 - `build.bat`: `--nopause`, `--cli` (slim build).
 - `.npmignore`: publishes `dist/SuperCopy.exe` despite gitignore.
 - `package.json`, `requirements.txt`, `installer.nsi`.
+- `.github/workflows/ci.yml`: push/PR ruff + pytest.
+- `.github/workflows/npm-release.yml`: ruff, pytest, build, NSIS installer, npm + GitHub Release.
+- `SuperCopy-Installer.exe` is gitignored; download it from GitHub Releases.
 
 ## Building and Running
 

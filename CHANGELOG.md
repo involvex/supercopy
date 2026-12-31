@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.15] - 2027-01-01
+
+### Added
+
+- Push/PR CI workflow (`windows-latest`) that runs `ruff check` and `pytest`
+- Regression tests for unpack round-trips (zip, tar.gz, 7z), `--list --json`, `--include` copy/remove, and `--mirror --dry-run` JSON counts
+
+### Changed
+
+- npm/GitHub Release workflow runs `pytest` after ruff and before build/publish
+- Tagged releases build `SuperCopy-Installer.exe` with NSIS and attach it to the GitHub Release
+
+### Removed
+
+- `SuperCopy-Installer.exe` is no longer committed; download it from GitHub Releases
+
 ## [0.0.14] - 2026-12-31
 
 ### Added

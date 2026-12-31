@@ -217,3 +217,6 @@ __marimo__/
 
 firebase-debug.log
 console_debug.log
+
+# Release installer is built by the tag workflow and attached to GitHub Releases
+SuperCopy-Installer.exe
