@@ -1,6 +1,6 @@
 # SuperCopy
 
-![Version](https://img.shields.io/badge/version-0.0.10-blue)
+![Version](https://img.shields.io/badge/version-0.0.14-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)
 
@@ -60,7 +60,7 @@ A Windows installer (`.exe`) is available from [GitHub Releases](https://github.
 
 ### Prerequisites for RAR Support
 
-For `.rar` unpacking, install **7-Zip** and ensure `7z.exe` is on PATH: [7-Zip](https://www.7-zip.org/download.html).
+`.rar` unpacking uses 7-Zip. Release builds copy `7z.exe` and `7z.dll` next to `SuperCopy.exe` when 7-Zip is present on the build machine. If those files are missing, install **7-Zip** and ensure `7z.exe` is on PATH, or place `7z.exe` (and `7z.dll`) beside `SuperCopy.exe`: [7-Zip](https://www.7-zip.org/download.html).
 
 ---
 
@@ -217,12 +217,12 @@ supercopy/
 
 ## Troubleshooting
 
-| Issue                            | Solution                                                                |
-| -------------------------------- | ----------------------------------------------------------------------- |
-| `SuperCopy executable not found` | Run `bun run build` (or `npm run build`) so `dist/SuperCopy.exe` exists |
-| `7z.exe not found`               | Install 7-Zip and add it to PATH                                        |
-| `Buffer size must be >= 1`       | Pass a positive `-b` value                                              |
-| Permission denied                | Check ACLs or run elevated if needed                                    |
+| Issue                            | Solution                                                                             |
+| -------------------------------- | ------------------------------------------------------------------------------------ |
+| `SuperCopy executable not found` | Run `bun run build` (or `npm run build`) so `dist/SuperCopy.exe` exists              |
+| `7z.exe not found`               | Install 7-Zip and add it to PATH, or place `7z.exe`/`7z.dll` next to `SuperCopy.exe` |
+| `Buffer size must be >= 1`       | Pass a positive `-b` value                                                           |
+| Permission denied                | Check ACLs or run elevated if needed                                                 |
 
 ---
 

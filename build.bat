@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableExtensions
+setlocal EnableExtensions EnableDelayedExpansion
 
 echo ====================================
 echo        SuperCopy Build Script
@@ -103,7 +103,32 @@ echo The executable can be found at:
 echo   .\dist\%OUTPUT_NAME%.exe
 echo.
 
+:: Bundle 7-Zip next to SuperCopy.exe when present on the build machine.
+:: _find_7z() prefers a local 7z.exe for RAR unpack/list.
+set "SEVENZIP_EXE="
+if exist "%ProgramFiles%\7-Zip\7z.exe" (
+    set "SEVENZIP_EXE=%ProgramFiles%\7-Zip\7z.exe"
+) else (
+    for /f "delims=" %%I in ('where 7z 2^>nul') do (
+        if not defined SEVENZIP_EXE set "SEVENZIP_EXE=%%I"
+    )
+)
+if defined SEVENZIP_EXE (
+    echo Bundling 7-Zip for RAR support from %SEVENZIP_EXE%
+    copy /Y "%SEVENZIP_EXE%" "dist\7z.exe" >nul
+    for %%I in ("%SEVENZIP_EXE%") do set "SEVENZIP_DIR=%%~dpI"
+    if exist "!SEVENZIP_DIR!7z.dll" (
+        copy /Y "!SEVENZIP_DIR!7z.dll" "dist\7z.dll" >nul
+    ) else (
+        echo WARNING: 7z.dll not found next to %SEVENZIP_EXE%. RAR unpacking may fail.
+    )
+) else (
+    echo WARNING: 7-Zip not found. RAR unpacking will require 7z.exe on PATH.
+)
+echo.
+
 where makensis >nul 2>nul
+
 if %errorlevel% equ 0 (
     if "%BUILD_CLI%"=="1" (
         echo Skipping NSIS installer for CLI-only build.

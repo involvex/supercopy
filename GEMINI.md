@@ -10,7 +10,7 @@ SuperCopy is a Windows CLI-first file utility for multi-threaded copying, archiv
 - **CLI Engine:** `argparse` + `tqdm`; Bun/Node shims in `bin/supercopy.js` and `bin/superremove.js`.
 - **Copy Engine:** `ThreadPoolExecutor`, OS `CopyFile2`, long paths, metadata preserve, retries, mirror/move.
 - **Remove Engine:** Permanent unlink (skips Recycle Bin); `superremove` / `sprm`.
-- **Unpack Engine:** `zipfile`, `tarfile`, `py7zr`, external `7z.exe` for RAR.
+- **Unpack Engine:** `zipfile`, `tarfile`, `py7zr`, 7-Zip (`7z.exe` beside the exe when bundled, else PATH) for RAR.
 - **Distribution:** `@involvex/supercopy` (npm/Bun) + NSIS installer.
 
 ## Directory Structure
@@ -42,5 +42,5 @@ python -m pytest tests -q
 ## TODO / Future Improvements
 
 - [x] Automated unit tests (`tests/`, `npm test`)
-- [ ] Add linting for Python (`ruff` or `black`)
-- [ ] Bundle or document shipping `7z.exe` for RAR
+- [x] Add linting for Python (`ruff check`; check-only, not a full reformat)
+- [x] Bundle `7z.exe` / `7z.dll` for RAR when 7-Zip is present at build time (bundle-if-present; otherwise install 7-Zip or place the files beside `SuperCopy.exe`)

@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.14] - 2026-12-31
+
+### Added
+
+- Python linting with ruff (`ruff check supercopy.py tests`)
+- Bundle-if-present `7z.exe` / `7z.dll` next to `SuperCopy.exe` when 7-Zip is on the build machine
+- `FALLBACK_VERSION` so frozen installer installs report the real `--version` without `package.json`
+
+### Changed
+
+- README RAR notes: 7-Zip is bundled when available, otherwise install 7-Zip or place `7z.exe` beside the exe
+- npm package and NSIS installer ship bundled 7-Zip files when they exist in `dist/`
+
+### Fixed
+
+- Deferred GUI copy/unpack error callbacks no longer read a cleared exception variable
+
+## [0.0.13] - 2026-12-04
+
+### Added
+
+- SuperRemove: `superremove` / `sprm` bins; permanent delete (skips Recycle Bin)
+- Remove CLI: multi-path, filters, dry-run, JSON, workers, retries; refuses drive roots
+
+### Changed
+
+- Copy hot path uses OS `CopyFile2` (`shutil.copyfile`); `--buffer` applies to verify/hashing
+- Directory scan uses `os.scandir` (size from `DirEntry.stat`)
+- `--verify` hashes while copying (two reads instead of three)
+- Same-volume `--move` uses `os.replace` when possible
+- Mirror delete builds the kept-path set once per run
+
+## [0.0.12] - 2026-11-22
+
+### Changed
+
+- npm-release workflow: Python setup, Windows runner, tag-based triggers, and Bun setup
+- Markdown tables in Agents.md and CHANGELOG.md
+
+## [0.0.11] - 2026-11-22
+
 ### Added
 
 - CLI: `--on-conflict overwrite|skip|update`
@@ -19,8 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bun-friendly shim with missing-exe guidance; `.npmignore` ships `dist/SuperCopy.exe`
 - Slim CLI build: `build.bat --cli` / `bun run build:cli`
 - pytest suite under `tests/`
-- SuperRemove: `superremove` / `sprm` bins; permanent delete (skips Recycle Bin)
-- Remove CLI: multi-path, filters, dry-run, JSON, workers, retries; refuses drive roots
+- NPM Release GitHub Actions workflow
 
 ### Changed
 
@@ -30,11 +70,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shell completion: path fallback, `scpy` alias, single-line Zsh help
 - `build.bat` supports `--nopause` / skips pause under npm/CI
 - README focused on CLI + Bun usage; package description updated
-- Copy hot path uses OS `CopyFile2` (`shutil.copyfile`); `--buffer` applies to verify/hashing
-- Directory scan uses `os.scandir` (size from `DirEntry.stat`)
-- `--verify` hashes while copying (two reads instead of three)
-- Same-volume `--move` uses `os.replace` when possible
-- Mirror delete builds the kept-path set once per run
 
 ### Fixed
 
@@ -95,7 +130,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Release Process
 
 1. Update version in `package.json`: `npm version patch|minor|major`
-2. Run build: `npm run build` or `bun run build`
-3. Create installer: `makensis /DVERSION=<version> installer.nsi`
-4. Publish: `npm publish --access public`
-5. Create GitHub Release with installer asset
+2. Bump `FALLBACK_VERSION` in `supercopy.py` to the same version
+3. Run build: `npm run build` or `bun run build`
+4. Create installer: `makensis /DVERSION=<version> installer.nsi`
+5. Publish: `npm publish --access public`
+6. Create GitHub Release with installer asset

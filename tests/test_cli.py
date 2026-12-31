@@ -65,9 +65,10 @@ def test_copy_errors_exit_nonzero(tmp_path: Path, monkeypatch):
 
 
 def test_on_conflict_skip(tmp_path: Path):
-    src = _write(tmp_path / "src" / "f.txt", b"new")
+    _write(tmp_path / "src" / "f.txt", b"new")
     dst_dir = tmp_path / "dst"
-    dest_file = _write(dst_dir / "src" / "f.txt", b"old")
+    _write(dst_dir / "src" / "f.txt", b"old")
+
     # Destination already exists as directory named differently —
     # copy into dst creates dst/src/f.txt when dst exists.
     code = supercopy.main_cli(
@@ -242,3 +243,42 @@ def test_verify_success(tmp_path: Path):
     code = supercopy.main_cli([str(src), str(dst), "--verify", "--quiet"])
     assert code == 0
     assert dst.read_bytes() == b"abc123"
+
+
+def test_find_7z_prefers_local(tmp_path: Path, monkeypatch):
+    local = tmp_path / "7z.exe"
+    local.write_bytes(b"mz")
+    monkeypatch.setattr(supercopy.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(
+        supercopy.sys, "executable", str(tmp_path / "SuperCopy.exe")
+    )
+    engine = supercopy.UnpackEngine()
+    assert engine._find_7z() == str(local)
+
+
+def test_find_7z_falls_back_to_path(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(supercopy.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(
+        supercopy.sys, "executable", str(tmp_path / "SuperCopy.exe")
+    )
+    engine = supercopy.UnpackEngine()
+    assert engine._find_7z() == "7z"
+
+
+def test_version_fallback_when_package_json_missing(monkeypatch):
+    real_open = open
+
+    def fake_open(path, *args, **kwargs):
+        if str(path).replace("\\", "/").endswith("package.json"):
+            raise FileNotFoundError(path)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", fake_open)
+    assert supercopy.get_version_from_package_json() == supercopy.FALLBACK_VERSION
+
+
+def test_version_reads_package_json():
+    version = supercopy.get_version_from_package_json()
+    pkg = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
+    assert version == pkg["version"]
+    assert version == supercopy.FALLBACK_VERSION

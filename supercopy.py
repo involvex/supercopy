@@ -26,6 +26,10 @@ from tqdm import tqdm
 ProgressCallback = Callable[[str, object], None]
 FileEntry = Tuple[str, str, str, int]  # source_path, rel_dir, name, size
 
+# Keep in sync with package.json on each release. Used when the frozen
+# installer layout has no package.json beside SuperCopy.exe.
+FALLBACK_VERSION = "0.0.14"
+
 # Windows FILE_DISPOSITION_INFO_EX flags for permanent unlink.
 _FILE_DISPOSITION_FLAG_DELETE = 0x00000001
 _FILE_DISPOSITION_FLAG_POSIX_SEMANTICS = 0x00000002
@@ -64,10 +68,11 @@ def get_version_from_package_json() -> str:
         try:
             with open(package_json_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                return data.get("version", "Unknown Version")
+                return data.get("version") or FALLBACK_VERSION
         except (FileNotFoundError, json.JSONDecodeError, OSError):
             continue
-    return "Unknown Version"
+    return FALLBACK_VERSION
+
 
 
 def safe_print(*args, file=None, **kwargs) -> None:
@@ -1552,14 +1557,19 @@ def main_gui():
                 if errors:
                     self.after(0, lambda: self._show_errors(errors))
             except Exception as e:
-                self.after(0, lambda: self._show_operation_error(str(e)))
+                # Capture the message now: Python clears `e` after the except
+                # block, and the Tk callback runs later.
+                err = str(e)
+                self.after(0, lambda err=err: self._show_operation_error(err))
 
         def _safe_run_unpack(self, source, dest, callback):
             try:
                 engine = UnpackEngine()
                 engine.run_unpack(source, dest, callback)
             except Exception as e:
-                self.after(0, lambda: self._show_operation_error(str(e)))
+                err = str(e)
+                self.after(0, lambda err=err: self._show_operation_error(err))
+
 
         def _show_errors(self, errors):
             self.set_ui_state(False)

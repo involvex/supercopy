@@ -150,6 +150,15 @@ Section "Install" SecInstall
   SetOutPath "$INSTDIR"
   
   File "dist\${EXE_NAME}"
+
+  ; Bundle-if-present: include 7-Zip when the build copied it into dist
+  !if /FileExists "dist\7z.exe"
+    File "dist\7z.exe"
+  !endif
+  !if /FileExists "dist\7z.dll"
+    File "dist\7z.dll"
+  !endif
+
   
   WriteRegStr HKCU "Software\${COMPANY_NAME}\${APP_NAME}" "Install_Dir" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "DisplayName" "${APP_NAME}"
@@ -178,7 +187,10 @@ Section "Uninstall"
   DeleteRegKey HKCU "Software\${COMPANY_NAME}\${APP_NAME}"
 
   Delete "$INSTDIR\${EXE_NAME}"
+  Delete "$INSTDIR\7z.exe"
+  Delete "$INSTDIR\7z.dll"
   Delete "$INSTDIR\uninstall.exe"
+
   RMDir "$INSTDIR"
   
   Delete "$SMPROGRAMS\${APP_NAME}\*.*"

@@ -1,0 +1,7 @@
+# Check-only Python lint for SuperCopy.
+# Style/format is out of scope; this gates syntax and pyflakes errors.
+
+target-version = "py39"
+
+[lint]
+select = ["E4", "E7", "E9", "F"]

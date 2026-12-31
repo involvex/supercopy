@@ -3,3 +3,5 @@ tqdm
 pyinstaller
 py7zr
 pytest
+ruff
+

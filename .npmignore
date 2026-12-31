@@ -6,6 +6,9 @@
 !bin/**
 !dist/
 !dist/SuperCopy.exe
+!dist/7z.exe
+!dist/7z.dll
+
 !README.md
 !LICENSE
 !package.json
