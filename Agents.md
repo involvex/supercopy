@@ -43,6 +43,7 @@ sprm C:\scratch\old --dry-run
 
 # Tests
 python -m pytest tests -q
+.venv\Scripts\ruff check supercopy.py tests
 ```
 
 ### Build Commands
@@ -253,7 +254,9 @@ class CopyEngine:
 
 When making changes:
 
-1. Run `python -m pytest tests -q`
+1. Run `.venv\Scripts\python -m pytest tests -q` and `.venv\Scripts\ruff check supercopy.py tests`
 2. Test CLI copy, unpack, remove, and `--json` / exit codes
 3. Build with `bun run build` before publishing
-4. Update `package.json` version and `CHANGELOG.md`
+4. Update `package.json` version, `FALLBACK_VERSION`, and `CHANGELOG.md`
+5. Push/PR CI runs ruff + pytest on `windows-latest`; tagged releases also run those checks before npm publish
+6. Do not commit `SuperCopy-Installer.exe`; the tag workflow builds it and attaches it to the GitHub Release

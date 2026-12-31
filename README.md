@@ -1,6 +1,6 @@
 # SuperCopy
 
-![Version](https://img.shields.io/badge/version-0.0.14-blue)
+![Version](https://img.shields.io/badge/version-0.0.15-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)
 
@@ -56,7 +56,7 @@ Node.js >= 14 (or Bun >= 1) on Windows.
 
 ### Windows Installer
 
-A Windows installer (`.exe`) is available from [GitHub Releases](https://github.com/involvex/supercopy/releases).
+A Windows installer (`.exe`) is available from [GitHub Releases](https://github.com/involvex/supercopy/releases). Tagged releases build `SuperCopy-Installer.exe` and attach it to the GitHub Release; the binary is not stored in the git repository.
 
 ### Prerequisites for RAR Support
 
